@@ -1,4 +1,6 @@
-# DebrisSweep
+# Rhenium Aerospace Debris Cleanup
+
+Rhenium Aerospace is the label Rhen (GitHub [Rhen150](https://github.com/Rhen150)) publishes his Kitten Space Agency mods under. Its id in KSA and StarMap is `DebrisSweep`.
 
 A Kitten Space Agency mod (KSA 2026.11.16, loaded by StarMap) that removes craft which are only in the way,
 chosen by what they lack and by where they are. Drawn in SpatialHud's hand.
