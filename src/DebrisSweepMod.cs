@@ -64,6 +64,7 @@ public sealed class DebrisSweepMod
             MenuLink.Try();
             MenuLink.Sync();
             if (_suppressed || Universe.CurrentSystem is null || Program.Editor is not null) return;
+            Auto.Tick(dt);          // whatever the panel's state: a closed panel still sweeps on its timer
             if (Settings.Open) Sweep.Tick(dt);
             _panel.Draw(dt);
         }
@@ -141,6 +142,8 @@ internal static class Settings
     public static float Scale = 1f, Backing = 0.62f;
     /// <summary>The default is the right of the view, a third of the way down: the one stretch SpatialHud's own panels leave free.</summary>
     public static float X = 0.74f, Y = 0.32f;
+    /// <summary>The tab the expanded panel shows: 0 MANUAL, 1 AUTO.</summary>
+    public static int Tab;
 
     public static void Load()
     {
@@ -161,10 +164,31 @@ internal static class Settings
                     case "backing": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float bk)) Backing = Math.Clamp(bk, 0f, 1f); break;
                     case "x": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float x)) X = Math.Clamp(x, 0f, 0.98f); break;
                     case "y": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out float y)) Y = Math.Clamp(y, 0f, 0.98f); break;
+                    case "tab": Tab = v == "auto" ? 1 : 0; break;
+                    case "auto": Auto.On = v == "true"; break;
+                    case "auto_every_s":
+                        if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double every)) Auto.StepIx = NearestStep(every);
+                        break;
+                    case "auto_bodies":
+                        Auto.Bodies.Clear();
+                        foreach (string b in v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) Auto.Bodies.Add(b);
+                        break;
+                    case "auto_no_command": Auto.NoCommand = v == "true"; break;
+                    case "auto_no_engine": Auto.NoEngine = v == "true"; break;
+                    case "auto_no_docking": Auto.NoDocking = v == "true"; break;
+                    case "auto_any": Auto.AnyOf = v == "true"; break;
+                    case "auto_all": Auto.AllBodies = v == "true"; break;
                 }
             }
         }
         catch (Exception e) { Log.Error($"settings: {e.Message}"); }
+    }
+
+    public static int NearestStep(double seconds)
+    {
+        int best = 0;
+        for (int i = 1; i < Auto.Steps.Length; i++) if (Math.Abs(Auto.Steps[i] - seconds) < Math.Abs(Auto.Steps[best] - seconds)) best = i;
+        return best;
     }
 
     public static void Save()
@@ -182,6 +206,17 @@ internal static class Settings
                 string.Create(CultureInfo.InvariantCulture, $"backing = {Backing:0.##}"),
                 string.Create(CultureInfo.InvariantCulture, $"x = {X:0.####}"),
                 string.Create(CultureInfo.InvariantCulture, $"y = {Y:0.####}"),
+                $"tab = {(Tab == 1 ? "auto" : "manual")}",
+                "# auto: the AUTO tab. Every auto_every_s real seconds it removes the craft on auto_bodies (ids, comma separated; every body with auto_all) that",
+                "# lack what the auto_no_* switches say (all of them, or any one with auto_any). Never the craft flown or one with a crew.",
+                $"auto = {(Auto.On ? "true" : "false")}",
+                string.Create(CultureInfo.InvariantCulture, $"auto_every_s = {Auto.Interval:0}"),
+                $"auto_all = {(Auto.AllBodies ? "true" : "false")}",
+                $"auto_bodies = {string.Join(", ", Auto.Bodies.OrderBy(b => b, StringComparer.Ordinal))}",
+                $"auto_no_command = {(Auto.NoCommand ? "true" : "false")}",
+                $"auto_no_engine = {(Auto.NoEngine ? "true" : "false")}",
+                $"auto_no_docking = {(Auto.NoDocking ? "true" : "false")}",
+                $"auto_any = {(Auto.AnyOf ? "true" : "false")}",
             });
         }
         catch (Exception e) { Log.Error($"settings: {e.Message}"); }
@@ -215,7 +250,7 @@ internal static class Bridge
             register.Invoke(null, new object[]
             {
                 "debris", (Func<JsonObject, JsonObject>)(a => Run(panel, a)),
-                "DebrisSweep: set the filters (no_command, no_engine, no_docking, any, crewed, area, body, site, radius_m), open, loop [x,y,..], press <button>, remove; answers the state",
+                "DebrisSweep: set the filters (no_command, no_engine, no_docking, any, crewed, area, body, site, radius_m, bodies [ids], all_bodies), open, loop [x,y,..], press <button>, remove; the AUTO tab: tab (manual/auto), auto, auto_every_s, auto_bodies [ids], auto_all, auto_no_command/engine/docking, auto_any, auto_run; answers the state",
             });
             Log.Info("KsaBridge found: debris registered");
             return true;
@@ -293,7 +328,9 @@ internal static class Bridge
         if (Flag(a, "crewed") is { } crewed) Sweep.Crewed = crewed;
         if (a["area"]?.GetValue<string>() is { } area)
             Sweep.Where = area switch { "body" => Area.Body, "site" => Area.Site, "lasso" => Area.Lasso, _ => throw new ArgumentException("area is body, site or lasso") };
-        if (a["body"]?.GetValue<string>() is { } body) { Sweep.BodyId = body; Sweep.SiteKey = null; }
+        if (a["body"]?.GetValue<string>() is { } body) { Sweep.BodyId = body; Sweep.SiteKey = null; Sweep.BodyIds.Clear(); Sweep.BodyIds.Add(body); }
+        if (a["bodies"] is JsonArray bodies) { Sweep.BodyIds.Clear(); foreach (JsonNode? b in bodies) if (b?.GetValue<string>() is { } id) Sweep.BodyIds.Add(id); }
+        if (Flag(a, "all_bodies") is { } allBodies) Sweep.AllBodies = allBodies;
         if (a["site"]?.GetValue<string>() is { } site) Sweep.SiteKey = site;
         if (a["radius_m"] is JsonValue rv && rv.TryGetValue(out double radius))
         {
@@ -307,6 +344,18 @@ internal static class Bridge
             for (int i = 0; i + 1 < loop.Count; i += 2) pts.Add(new Vector2(loop[i]!.GetValue<float>(), loop[i + 1]!.GetValue<float>()));
             panel.LoopRequest = pts;
         }
+        if (a["tab"]?.GetValue<string>() is { } tab) Settings.Tab = tab == "auto" ? 1 : 0;
+        bool autoChanged = false;
+        if (Flag(a, "auto") is { } autoOn) { Auto.On = autoOn; Auto.Restart(); autoChanged = true; }
+        if (a["auto_every_s"] is JsonValue ev && ev.TryGetValue(out double everyS)) { Auto.StepIx = Settings.NearestStep(everyS); Auto.Restart(); autoChanged = true; }
+        if (a["auto_bodies"] is JsonArray ab) { Auto.Bodies.Clear(); foreach (JsonNode? b in ab) if (b?.GetValue<string>() is { } id) Auto.Bodies.Add(id); autoChanged = true; }
+        if (Flag(a, "auto_no_command") is { } anc) { Auto.NoCommand = anc; autoChanged = true; }
+        if (Flag(a, "auto_no_engine") is { } ane) { Auto.NoEngine = ane; autoChanged = true; }
+        if (Flag(a, "auto_no_docking") is { } and) { Auto.NoDocking = and; autoChanged = true; }
+        if (Flag(a, "auto_any") is { } aany) { Auto.AnyOf = aany; autoChanged = true; }
+        if (Flag(a, "auto_all") is { } aall) { Auto.AllBodies = aall; autoChanged = true; }
+        if (autoChanged) Settings.Save();
+        if (Flag(a, "auto_run") == true) Auto.Run();
         if (a["press"]?.GetValue<string>() is { } press) panel.Press = press;
         if (a["mouse"] is JsonArray mouse)
             for (int i = 0; i + 2 < mouse.Count; i += 3)
@@ -322,6 +371,8 @@ internal static class Bridge
         JsonObject state = Sweep.State();
         if (removed >= 0) state["removed"] = removed;
         if (setUp is not null) state["set_up"] = setUp;
+        state["auto"] = Auto.State();
+        state["tab"] = Settings.Tab == 1 ? "auto" : "manual";
         if (Flag(a, "crews") == true)       // for tests: who is aboard what, and how the roster has each of them
         {
             var crews = new JsonObject();

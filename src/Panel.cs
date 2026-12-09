@@ -32,7 +32,7 @@ namespace DebrisSweep;
 /// </summary>
 internal sealed class Panel
 {
-    private static readonly Rgb Ink = new(0xe6, 0xeb, 0xf2), Dim = new(0x8e, 0x9b, 0xb0), Black = new(0, 0, 0);
+    private static readonly Rgb Ink = new(0xff, 0xff, 0xff), Dim = new(0xc8, 0xcd, 0xd6), Black = new(0, 0, 0);
     private static readonly Rgb Warn = new(0xff, 0x5d, 0x4d), Amber = new(0xff, 0xc8, 0x57), Sky = new(0x5a, 0xa9, 0xff), Mint = new(0x5f, 0xe0, 0xc8);
     private const int Rows = 8;
 
@@ -102,8 +102,7 @@ internal sealed class Panel
             {
                 Project(cam);
                 DrawPanel();
-                DrawMarks();
-                DrawLoop();
+                if (Settings.Tab == 0 || !Settings.Expanded) { DrawMarks(); DrawLoop(); }
             }
             else if (Settings.State == 1) DrawMini();
             else if (!MenuLink.Active) DrawButton();       // closed, and no panel menu to bring it back
@@ -188,6 +187,11 @@ internal sealed class Panel
     {
         float ts = _ts * Settings.Scale, lh = 20f * ts, pad = 10f * ts, width = 372f * ts, bar = MathF.Round(Chrome.BarHeight * ts);
         bool full = Settings.Expanded;
+        // One height for the expanded panel, whichever tab and however many craft are listed: the MANUAL tab's tallest
+        // layout (two rows of KEEP, six of WHERE with BODY's grid, a full list and its "more" line, REMOVE). Owner, 2026-12-09, on the
+        // catapult's panel: "make sure the catapult menu doesn't get bigger or smaller"; the same rule for this one now
+        // that it has tabs. Collapsed it is one row, as before.
+        if (full) _height = bar + pad + 8f * ts + (lh + 4f * ts) + (2f * lh + 4f * ts) + (6f * lh + 4f * ts) + (lh + (Rows + 1) * lh * 0.85f + 6f * ts) + lh * 0.5f + pad;
         Vector2 o = Anchor;
         // keep the whole panel on the screen wherever it was left
         o.X = Math.Clamp(o.X, _vpMin.X + 2f, MathF.Max(_vpMin.X + 2f, _vpMax.X - width - 2f));
@@ -213,6 +217,23 @@ internal sealed class Panel
         float y = o.Y + bar + pad + 8f * ts;
         float x0 = o.X + pad, x1 = x0, x;
         int n = Sweep.Matches;
+        if (!full && Settings.Tab == 1)
+        {
+            // collapsed on AUTO: its switch and when it runs next
+            AutoLine(x0, o.X + width - pad, y, ts);
+            _height = y + lh * 0.5f + pad - o.Y;
+            return;
+        }
+        if (full)
+        {
+            // the tabs (owner, 2026-12-09: auto mode "should be its own tab")
+            x = x0;
+            x += Chip("tab:manual", new Vector2(x, y), "MANUAL", Settings.Tab == 0, Sky, () => { Settings.Tab = 0; _armed = false; Settings.Save(); }) + 14f * ts;
+            Chip("tab:auto", new Vector2(x, y), "AUTO", Settings.Tab == 1, Sky, () => { Settings.Tab = 1; _armed = false; _confirmAt = -100; Settings.Save(); });
+            if (Auto.On && Settings.Tab == 0) _p.Text(new Vector2(o.X + width - pad, y), "AUTO ON", Mint, 0.9f, 10f * ts, 1f);
+            y += lh + 4f * ts;
+            if (Settings.Tab == 1) { DrawAuto(x0, o.X + width - pad, y, ts, lh); return; }
+        }
         if (!full)
         {
             // Collapsed: one row. The count, where it was looked for, and REMOVE at the right; or the second ask.
@@ -229,7 +250,7 @@ internal sealed class Panel
                 x = x0 + _p.Text(new Vector2(x0, y), n == 0 ? "nothing" : n == 1 ? "1 craft" : $"{n} craft", n == 0 ? Dim : Ink, 0.95f, 12f * ts) + 14f * ts;
                 string where = Sweep.Where switch
                 {
-                    Area.Body => Sweep.BodyId ?? "no craft anywhere",
+                    Area.Body => Sweep.BodiesText,
                     Area.Site => (Sweep.SiteKey ?? "no launch site here") + "  " + Sweep.RadiusText,
                     _ => Sweep.Lassoed.Count > 0 ? $"lasso, {Sweep.Lassoed.Count} inside" : "lasso",
                 };
@@ -243,15 +264,18 @@ internal sealed class Panel
             return;
         }
 
-        // what a craft must lack
-        x = x1;
+        // What a craft must lack, read as what is kept: owner, 2026-12-09, "the command engine and docking buttons are
+        // unclear, how do we make it obvious if they are meant to keep or delete those things", answered "lets have it
+        // just say KEEP". A lit COMMAND keeps every craft with a command module, which is what Sweep.NoCommand always did.
+        // Read that way ALL OF and ANY OF swap: removing a craft that lacks ANY of them keeps only craft with ALL of them.
+        x = x1 + _p.Text(new Vector2(x1, y), "KEEP", Dim, 0.75f, 10f * ts) + 12f * ts;
         x += Chip("t:cmd", new Vector2(x, y), "COMMAND", Sweep.NoCommand, Warn, () => { Sweep.NoCommand = !Sweep.NoCommand; Changed(); }) + 14f * ts;
         x += Chip("t:eng", new Vector2(x, y), "ENGINE", Sweep.NoEngine, Warn, () => { Sweep.NoEngine = !Sweep.NoEngine; Changed(); }) + 14f * ts;
         x += Chip("t:dock", new Vector2(x, y), "DOCKING", Sweep.NoDocking, Warn, () => { Sweep.NoDocking = !Sweep.NoDocking; Changed(); }) + 14f * ts;
         int on = (Sweep.NoCommand ? 1 : 0) + (Sweep.NoEngine ? 1 : 0) + (Sweep.NoDocking ? 1 : 0);
-        if (on >= 2) Chip("t:mode", new Vector2(o.X + width - pad - _p.TextWidth("ALL OF", 10f * ts), y), Sweep.AnyOf ? "ANY OF" : "ALL OF", true, Amber, () => { Sweep.AnyOf = !Sweep.AnyOf; Changed(); }, 10f);
+        if (on >= 2) Chip("t:mode", new Vector2(o.X + width - pad - _p.TextWidth("ALL OF", 10f * ts), y), Sweep.AnyOf ? "ALL OF" : "ANY OF", true, Amber, () => { Sweep.AnyOf = !Sweep.AnyOf; Changed(); }, 10f);
         y += lh;
-        _p.Text(new Vector2(x1, y), on == 0 ? "anything at all" : on == 1 ? "craft without it" : Sweep.AnyOf ? "craft without any one of them" : "craft without all of them", Dim, 0.75f, 10f * ts);
+        // (the line that said what this takes, "craft without it" and so on, is gone: it read against KEEP; owner, 2026-12-09)
         Chip("t:crew", new Vector2(o.X + width - pad - _p.TextWidth("CREWED TOO", 10f * ts), y), "CREWED TOO", Sweep.Crewed, Warn, () => { Sweep.Crewed = !Sweep.Crewed; Changed(); }, 10f);
         y += lh + 4f * ts;
 
@@ -261,17 +285,19 @@ internal sealed class Panel
         x += Chip("a:site", new Vector2(x, y), "LAUNCH SITE", Sweep.Where == Area.Site, Sky, () => { Sweep.Where = Area.Site; _armed = false; Changed(); }) + 14f * ts;
         Chip("a:lasso", new Vector2(x, y), "LASSO", Sweep.Where == Area.Lasso, Sky, () => { Sweep.Where = Area.Lasso; Changed(); });
         y += lh;
-        if (Sweep.Where != Area.Lasso)
+        if (Sweep.Where == Area.Body)
         {
-            Stepper("body", new Vector2(x1, y), Sweep.BodyId ?? "no craft anywhere", 130f * ts, Sweep.StepBody);
-            if (Sweep.Where == Area.Body) _p.Text(new Vector2(x1 + 150f * ts, y), "everything round it", Dim, 0.75f, 10f * ts);
-            y += lh;
+            // the same grid as AUTO's, four rows of it here
+            y = BodyGrid(0, "m", x1, o.X + width - pad, y, ts, lh, 4, Sweep.AllBodies,
+                () => { Sweep.AllBodies = !Sweep.AllBodies; Changed(); },
+                id => Sweep.BodyIds.Contains(id), id => { if (!Sweep.BodyIds.Remove(id)) Sweep.BodyIds.Add(id); Changed(); });
         }
         if (Sweep.Where == Area.Site)
         {
-            Stepper("site", new Vector2(x1, y), Sweep.SiteKey ?? "no launch site here", 190f * ts, Sweep.StepSite);
-            Stepper("rad", new Vector2(x1 + 204f * ts, y), Sweep.RadiusText, 86f * ts, Sweep.StepRadius);
-            y += lh;
+            // the body and the radius, then every launch site of the body in a list that scrolls (Sweep.ListSites)
+            Stepper("body", new Vector2(x1, y), Sweep.BodyId ?? "no craft anywhere", 130f * ts, Sweep.StepBody);
+            Stepper("rad", new Vector2(x1 + 150f * ts, y), Sweep.RadiusText, 86f * ts, Sweep.StepRadius);
+            y = SiteList(x1, o.X + width - pad, y, ts, lh, 4);
         }
         if (Sweep.Where == Area.Lasso)
         {
@@ -323,8 +349,225 @@ internal sealed class Panel
             _p.Text(new Vector2(x1, y), Sweep.LastRemoval, Mint, 0.9f, 11f * ts);
         else
             _p.Text(new Vector2(x1, y), "active craft excluded", Dim, 0.55f, 10f * ts);
-        y += lh * 0.5f + pad;
-        _height = y - o.Y;
+    }
+
+    // ---------- the AUTO tab ----------
+    /// <summary>The AUTO switch, and at the right when it runs next (or OFF).</summary>
+    private void AutoLine(float x0, float xr, float y, float ts)
+    {
+        Check("auto:on", new Vector2(x0, y), "AUTO", Auto.On, () => { Auto.On = !Auto.On; Auto.Restart(); Settings.Save(); });
+        string next = !Auto.On ? "OFF" : !Auto.HasBody ? "NO BODY" : $"NEXT {Clock(Auto.NextIn)}";
+        _p.Text(new Vector2(xr, y), next, Auto.On && Auto.HasBody ? Ink : Auto.On ? Amber : Dim, 0.95f, 11f * ts, 1f);
+    }
+
+    private void DrawAuto(float x0, float xr, float y, float ts, float lh)
+    {
+        // 1. the switch, and when it runs next
+        AutoLine(x0, xr, y, ts);
+        y += lh + 4f * ts;
+
+        // 2. how often: a slider over the intervals, the interval at the right
+        float lw = _p.Text(new Vector2(x0, y), "EVERY", Dim, 0.75f, 10f * ts) + 12f * ts;
+        float vw = _p.TextWidth("60 min", 11f * ts);
+        _p.Text(new Vector2(xr, y), Auto.IntervalText(Auto.Interval), Ink, 1f, 11f * ts, 1f);
+        Slider("auto:every", x0 + lw, xr - vw - 14f * ts, y, ts, Auto.Steps.Length, Auto.StepIx, i =>
+        {
+            if (i == Auto.StepIx) return;
+            Auto.StepIx = i;
+            Auto.Restart();
+        });
+        y += lh + 4f * ts;
+
+        // 3. the bodies it sweeps: ALL BODIES, or any of the system's bodies (owner, 2026-12-09: "can you add all of the
+        // other bodies to the list? also an 'all bodies' option?"). 54 bodies in KSA 2026.11.16, four to a row: eleven
+        // rows show (four on MANUAL), in the system's own order, and the wheel or the arrows at the right scroll the rest.
+        y = BodyGrid(1, "auto", x0, xr, y, ts, lh, 11, Auto.AllBodies,
+            () => { Auto.AllBodies = !Auto.AllBodies; Settings.Save(); },
+            id => Auto.Bodies.Contains(id), id => { if (!Auto.Bodies.Remove(id)) Auto.Bodies.Add(id); Settings.Save(); });
+
+        // 4. what is kept, as on MANUAL (KEEP, and ALL OF / ANY OF read that way); crewed craft are always kept here
+        float x = x0 + _p.Text(new Vector2(x0, y), "KEEP", Dim, 0.75f, 10f * ts) + 12f * ts;
+        x += Chip("auto:cmd", new Vector2(x, y), "COMMAND", Auto.NoCommand, Warn, () => { Auto.NoCommand = !Auto.NoCommand; Settings.Save(); }) + 14f * ts;
+        x += Chip("auto:eng", new Vector2(x, y), "ENGINE", Auto.NoEngine, Warn, () => { Auto.NoEngine = !Auto.NoEngine; Settings.Save(); }) + 14f * ts;
+        Chip("auto:dock", new Vector2(x, y), "DOCKING", Auto.NoDocking, Warn, () => { Auto.NoDocking = !Auto.NoDocking; Settings.Save(); });
+        int on = (Auto.NoCommand ? 1 : 0) + (Auto.NoEngine ? 1 : 0) + (Auto.NoDocking ? 1 : 0);
+        if (on >= 2) Chip("auto:mode", new Vector2(xr - _p.TextWidth("ALL OF", 10f * ts), y), Auto.AnyOf ? "ALL OF" : "ANY OF", true, Amber, () => { Auto.AnyOf = !Auto.AnyOf; Settings.Save(); }, 10f);
+        y += lh + 4f * ts;
+
+        // 5. the last run
+        if (double.IsFinite(Auto.LastAgo))
+        {
+            _p.Text(new Vector2(x0, y), "LAST", Dim, 0.75f, 10f * ts);
+            _p.Text(new Vector2(x0 + 48f * ts, y), Auto.LastCount == 1 ? "1 craft" : $"{Auto.LastCount} craft", Ink, 0.95f, 11f * ts);
+            _p.Text(new Vector2(xr, y), $"{Clock(Auto.LastAgo)} ago", Dim, 0.75f, 10f * ts, 1f);
+        }
+    }
+
+    private int _siteScroll;
+    private string? _siteSeen;
+
+    /// <summary>
+    /// LAUNCH SITE's list: <paramref name="rows"/> of the body's sites showing, each with how many craft are within the
+    /// radius at the right, the chosen one lit. The wheel over it or the arrows at the right of the row above scroll it.
+    /// Returns the y under it.
+    /// </summary>
+    private float SiteList(float x0, float xr, float y, float ts, float lh, int rows)
+    {
+        int most = Math.Max(0, Sweep.Sites.Count - rows);
+        // a site chosen another way (the start of a session, the bridge, the list itself refilled) is scrolled into view
+        if (Sweep.SiteKey != _siteSeen)
+        {
+            _siteSeen = Sweep.SiteKey;
+            int at = Sweep.SiteKey is null ? -1 : Sweep.Sites.IndexOf(Sweep.SiteKey);
+            if (at >= 0 && (at < _siteScroll || at >= _siteScroll + rows)) _siteScroll = at - rows / 2;
+        }
+        _siteScroll = Math.Clamp(_siteScroll, 0, most);
+        if (most > 0)
+        {
+            ArrowV("site:up", new Vector2(xr - 26f * ts, y), -1, _siteScroll > 0, () => _siteScroll--);
+            ArrowV("site:down", new Vector2(xr - 6f * ts, y), 1, _siteScroll < most, () => _siteScroll++);
+        }
+        y += lh;
+        if (Sweep.Sites.Count == 0) _p.Text(new Vector2(x0, y), "no launch site", Dim, 0.75f, 10.5f * ts);
+        Vector2 gMin = new(x0 - 4f * ts, y - 10f * ts), gMax = new(xr + 4f * ts, y + (rows - 1) * lh + 10f * ts);
+        _hits.Add(new Hit("site:list", gMin, gMax, () => { }));       // takes the wheel from the camera
+        if (In(gMin, gMax) && ImGui.GetIO().MouseWheel is float wheel && wheel != 0f) _siteScroll = Math.Clamp(_siteScroll - Math.Sign(wheel), 0, most);
+        for (int k = _siteScroll, row = 0; k < Sweep.Sites.Count && row < rows; k++, row++)
+        {
+            string key = Sweep.Sites[k];
+            float ry = y + row * lh;
+            int near = Sweep.SiteNear.GetValueOrDefault(key);
+            float cw = near > 0 ? _p.TextWidth(near.ToString(), 10f * ts) + 10f * ts : 0f;
+            string shown = key;
+            while (shown.Length > 4 && _p.TextWidth(shown, 10.5f * ts) > xr - x0 - cw - 12f * ts) shown = shown[..^2];
+            if (shown.Length < key.Length) shown += "..";
+            Chip("site:" + key, new Vector2(x0, ry), shown, key == Sweep.SiteKey, Sky, () => { Sweep.SiteKey = key; Changed(); }, 10.5f);
+            if (near > 0) _p.Text(new Vector2(xr, ry), near.ToString(), Dim, 0.75f, 10f * ts, 1f);
+        }
+        ScrollBar("site:bar", xr + 6f * ts, y - 8f * ts, y + (rows - 1) * lh + 8f * ts, ts, _siteScroll, rows, Sweep.Sites.Count,
+            v => _siteScroll = Math.Clamp(v, 0, most));
+        return y + rows * lh;
+    }
+
+    /// <summary>How far each body grid is scrolled, in rows: [0] MANUAL's, [1] AUTO's.</summary>
+    private readonly int[] _bodyScroll = new int[2];
+
+    /// <summary>
+    /// ALL BODIES and a grid of every body, four to a row, <paramref name="rows"/> rows of it showing; the wheel over the
+    /// grid or the arrows at the right of ALL BODIES scroll it. With ALL BODIES on the names are only shown. Returns the y
+    /// under it.
+    /// </summary>
+    private float BodyGrid(int which, string prefix, float x0, float xr, float y, float ts, float lh, int rows, bool all,
+                           Action toggleAll, Func<string, bool> isOn, Action<string> toggle)
+    {
+        Check(prefix + ":all", new Vector2(x0, y), "ALL BODIES", all, toggleAll);
+        List<string> ids = AllBodyIds();
+        const int cols = 4;
+        int lines = (ids.Count + cols - 1) / cols, most = Math.Max(0, lines - rows);
+        _bodyScroll[which] = Math.Clamp(_bodyScroll[which], 0, most);
+        if (most > 0)
+        {
+            ArrowV(prefix + ":up", new Vector2(xr - 26f * ts, y), -1, _bodyScroll[which] > 0, () => _bodyScroll[which]--);
+            ArrowV(prefix + ":down", new Vector2(xr - 6f * ts, y), 1, _bodyScroll[which] < most, () => _bodyScroll[which]++);
+        }
+        y += lh;
+        float colW = (xr - x0) / cols;
+        Vector2 gMin = new(x0 - 4f * ts, y - 10f * ts), gMax = new(xr + 4f * ts, y + (rows - 1) * lh + 10f * ts);
+        // the whole grid takes the pointer, so the wheel scrolls it and does not zoom the camera behind
+        _hits.Add(new Hit(prefix + ":grid", gMin, gMax, () => { }));
+        if (In(gMin, gMax) && ImGui.GetIO().MouseWheel is float wheel && wheel != 0f) _bodyScroll[which] = Math.Clamp(_bodyScroll[which] - Math.Sign(wheel), 0, most);
+        for (int k = _bodyScroll[which] * cols, slot = 0; k < ids.Count && slot < rows * cols; k++, slot++)
+        {
+            string id = ids[k];
+            string shown = id;
+            while (shown.Length > 4 && _p.TextWidth(shown, 10.5f * ts) > colW - 12f * ts) shown = shown[..^2];
+            if (shown.Length < id.Length) shown += "..";
+            Vector2 at = new(x0 + (slot % cols) * colW, y + (slot / cols) * lh);
+            if (all) _p.Text(at, shown, Ink, 0.8f, 10.5f * ts);          // all are taken; one at a time means ALL BODIES off first
+            else Chip(prefix + ":body:" + id, at, shown, isOn(id), Sky, () => toggle(id), 10.5f);
+        }
+        ScrollBar(prefix + ":bar", xr + 6f * ts, y - 8f * ts, y + (rows - 1) * lh + 8f * ts, ts, _bodyScroll[which], rows, lines,
+            v => _bodyScroll[which] = Math.Clamp(v, 0, most));
+        return y + rows * lh + 4f * ts;
+    }
+
+    /// <summary>
+    /// A thin scroll bar at the right edge of a list that scrolls, so it shows that there is more (owner, 2026-12-09:
+    /// "can you give it a scroll bar or something to indicate that it scrolls? it's not visibly obvious at first
+    /// glance"). The thumb's length is the share showing and its place the share above. Click or drag on it to move the
+    /// list. Nothing is drawn when everything fits.
+    /// </summary>
+    private void ScrollBar(string id, float x, float top, float bottom, float ts, int first, int shown, int total, Action<int> set)
+    {
+        if (total <= shown) return;
+        float span = bottom - top;
+        float t0 = top + span * first / total, t1 = top + span * Math.Min(total, first + shown) / total;
+        Vector2 min = new(x - 6f * ts, top), max = new(x + 5f * ts, bottom);
+        bool hover = In(min, max) || _dragId == id;
+        _p.Line(new Vector2(x, top), new Vector2(x, bottom), Dim, 0.25f, 2f * ts);
+        _p.Line(new Vector2(x, t0), new Vector2(x, t1), Sky, hover ? 1f : 0.8f, (hover ? 4f : 3f) * ts);
+        void Jump() => set((int)MathF.Round((_mouse.Y - top) / span * total - shown * 0.5f));
+        _hits.Add(new Hit(id, min, max, Jump, _ => Jump()));
+    }
+    private static List<string>? _bodyIds;
+
+    /// <summary>Every body of the system, in its own order (planets, each followed by its moons). Read once.</summary>
+    private static List<string> AllBodyIds()
+    {
+        if (_bodyIds is { Count: > 0 }) return _bodyIds;
+        var ids = new List<string>();
+        if (Universe.CurrentSystem is { } system)
+            foreach (Astronomical x in system.All.AsSpan())
+                if (x is Celestial c) ids.Add(c.Id);
+        return _bodyIds = ids;
+    }
+
+    /// <summary>A small up (-1) or down (1) chevron; dim and dead when there is nothing that way.</summary>
+    private void ArrowV(string id, Vector2 c, int dir, bool live, Action act)
+    {
+        float ts = _ts * Settings.Scale;
+        Vector2 min = c - new Vector2(9f * ts, 9f * ts), max = c + new Vector2(9f * ts, 9f * ts);
+        bool hover = live && In(min, max);
+        Vector2 tip = c + new Vector2(0f, dir * 3.5f * ts);
+        float alpha = !live ? 0.3f : hover ? 1f : 0.75f;
+        _p.Line(tip, c + new Vector2(-4.5f * ts, -dir * 2.5f * ts), Sky, alpha);
+        _p.Line(tip, c + new Vector2(4.5f * ts, -dir * 2.5f * ts), Sky, alpha);
+        if (live) _hits.Add(new Hit(id, min, max, act));
+    }
+
+    private static string Clock(double s)
+    {
+        int t = (int)Math.Ceiling(Math.Max(0.0, s));
+        return t >= 3600 ? $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}" : $"{t / 60}:{t % 60:00}";
+    }
+
+    /// <summary>A checkbox and its name: a square, filled when on. Returns its width.</summary>
+    private float Check(string id, Vector2 at, string label, bool on, Action act)
+    {
+        float ts = _ts * Settings.Scale, s = 11f * ts, box = MathF.Round(9f * ts), gap = 6f * ts;
+        float w = box + gap + _p.TextWidth(label, s);
+        Vector2 min = at + new Vector2(-4f * ts, -9f * ts), max = at + new Vector2(w + 4f * ts, 9f * ts);
+        bool hover = In(min, max);
+        Vector2 bMin = new(at.X, MathF.Round(at.Y - box * 0.5f)), bMax = bMin + new Vector2(box, box);
+        _p.Rect(bMin, bMax, on || hover ? Ink : Dim, on || hover ? 1f : 0.75f);
+        if (on) _p.RectFilled(bMin + new Vector2(2f * ts), bMax - new Vector2(2f * ts), Mint, 1f);
+        _p.Text(new Vector2(at.X + box + gap, at.Y), label, on ? Ink : Dim, hover || on ? 1f : 0.75f, s);
+        _hits.Add(new Hit(id, min, max, act));
+        return w;
+    }
+
+    /// <summary>A slider over <paramref name="count"/> notches: a hairline, a tick at each, a disc at the one chosen. Pulled, it takes the notch nearest the pointer.</summary>
+    private void Slider(string id, float x0, float x1, float y, float ts, int count, int at, Action<int> set)
+    {
+        float Px(int i) => x0 + (x1 - x0) * i / Math.Max(1, count - 1);
+        _p.Line(new Vector2(x0, y), new Vector2(x1, y), Dim, 0.75f);
+        _p.Line(new Vector2(x0, y), new Vector2(Px(at), y), Sky, 0.95f, 2f * ts);
+        for (int i = 0; i < count; i++) _p.Line(new Vector2(Px(i), y - 3f * ts), new Vector2(Px(i), y + 3f * ts), Dim, 0.75f);
+        Vector2 min = new(x0 - 8f * ts, y - 9f * ts), max = new(x1 + 8f * ts, y + 9f * ts);
+        bool hot = _dragId == id || In(min, max);
+        _p.Disc(new Vector2(Px(at), y), (hot ? 5f : 4f) * ts, Ink, 1f);
+        void Pick() => set((int)Math.Clamp(MathF.Round((_mouse.X - x0) / Math.Max(1f, x1 - x0) * (count - 1)), 0, count - 1));
+        _hits.Add(new Hit(id, min, max, Pick, _ => Pick()));
     }
 
     private void Changed() { _confirmAt = -100; Sweep.Refresh(); }

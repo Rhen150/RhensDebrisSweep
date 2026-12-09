@@ -49,6 +49,14 @@ internal static class Sweep
     public static bool Crewed;
     public static Area Where = Area.Body;
     public static string? BodyId, SiteKey;
+    /// <summary>
+    /// BODY's choice: the bodies it takes craft from, or every body (owner, 2026-12-09: "can you make a bodies panel for
+    /// the manual mode too", after the AUTO tab's). Not saved, like the other filters; each session starts with the
+    /// body of the craft flown. BodyId stays the one body LAUNCH SITE lists its sites on.
+    /// </summary>
+    public static readonly HashSet<string> BodyIds = new(StringComparer.Ordinal);
+    public static bool AllBodies;
+    private static bool _bodiesSeeded;
     public static readonly double[] Radii = { 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 100000 };
     public static int RadiusIx = 3;
     /// <summary>The craft inside the last loop drawn (their ids). The loop itself is gone once drawn: the camera moves.</summary>
@@ -107,6 +115,7 @@ internal static class Sweep
         string? flownBody = (flown?.Parent as Astronomical)?.Id;
         if (BodyId is null || (!counts.ContainsKey(BodyId) && BodyId != flownBody)) BodyId = flownBody ?? (Bodies.Count > 0 ? Bodies[0].Id : null);
         if (BodyId is not null && !counts.ContainsKey(BodyId)) Bodies.Add((BodyId, 0));
+        if (!_bodiesSeeded && BodyId is not null) { _bodiesSeeded = true; if (BodyIds.Count == 0) BodyIds.Add(BodyId); }
 
         Celestial? body = BodyId is not null && system.All.TryGet(BodyId, out Astronomical? a) ? a as Celestial : null;
         LocationReference? site = null;
@@ -134,7 +143,7 @@ internal static class Sweep
             switch (Where)
             {
                 case Area.Body:
-                    c.AreaOk = c.Body == BodyId;
+                    c.AreaOk = AllBodies || BodyIds.Contains(c.Body);
                     break;
                 case Area.Site:
                     if (haveSite && c.Body == BodyId)
@@ -159,21 +168,22 @@ internal static class Sweep
     /// </summary>
     private static bool IsGroundPiece(string key) => key.StartsWith("LC_", StringComparison.Ordinal);
 
-    /// <summary>A launch site is offered if a craft is within this of it over the ground, m (the widest radius there is).</summary>
-    private const double SiteReach = 100000.0;
+    /// <summary>For each launch site listed, how many craft (not the one flown) are within the chosen radius of it.</summary>
+    public static readonly Dictionary<string, int> SiteNear = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The chosen body's launch sites worth offering. The game's launch menu lists every landmark of a body
-    /// (163 on Earth with this workspace's mods), far too many to step through with two arrows, and debris is
-    /// only ever where craft are. So: the sites with a craft within <see cref="SiteReach"/>, nearest to the craft
-    /// being flown first; the chosen one stays listed whatever happens round it; and if no site has a craft
-    /// near it, the twelve nearest. Distances here are over the ground on a sphere, which is cheap and close
-    /// enough to sort by; the chosen site's own radius is measured properly in <see cref="Refresh"/>.
+    /// The chosen body's launch sites: every landmark the game has for it, whichever mod added it, but LaunchCatapult's
+    /// ground pieces. Nearest to the craft flown first; with nothing flown, the ones with most craft round them first,
+    /// then by name. The panel shows them in a list that scrolls, so any number fits (owner, 2026-12-09: "can you make
+    /// it so i can scroll up and down on a list for launch sites. it should be expandable in case other people make
+    /// mods with more launch sites"). Until then only sites with a craft within 100 km, or the twelve nearest, were
+    /// offered, stepped through with two arrows. Distances are over the ground on a sphere: cheap and close enough to
+    /// sort and count by; the chosen site's own radius is measured properly in <see cref="Refresh"/>.
     /// </summary>
     private static void ListSites(Celestial body, Vehicle? flown)
     {
         doubleQuat toFixed = body.GetCce2Ccf();
-        double radius = body.MeanRadius;
+        double radius = body.MeanRadius, reach = Radii[RadiusIx];
         var dirs = new List<double3>();
         double3? flownDir = null;
         foreach (Craft c in All)
@@ -191,14 +201,15 @@ internal static class Sweep
             if (loc is not LandmarkReference || IsGroundPiece(loc.Key)) continue;
             int near = 0;
             foreach (double3 d in dirs)
-                if (Math.Acos(Math.Clamp(double3.Dot(d, loc.ForwardCcf), -1.0, 1.0)) * radius <= SiteReach) near++;
+                if (Math.Acos(Math.Clamp(double3.Dot(d, loc.ForwardCcf), -1.0, 1.0)) * radius <= reach) near++;
             double far = flownDir is { } f ? Math.Acos(Math.Clamp(double3.Dot(f, loc.ForwardCcf), -1.0, 1.0)) * radius : 0.0;
             rows.Add((loc.Key, near, far));
         }
-        IEnumerable<(string Key, int Near, double Flown)> pick = rows.Any(r => r.Near > 0) ? rows.Where(r => r.Near > 0 || r.Key == SiteKey) : rows;
-        pick = flownDir is not null ? pick.OrderBy(r => r.Flown) : pick.OrderByDescending(r => r.Near).ThenBy(r => r.Key, StringComparer.Ordinal);
-        foreach (var r in rows.Any(r => r.Near > 0) ? pick : pick.Take(12)) Sites.Add(r.Key);
-        if (SiteKey is not null && !Sites.Contains(SiteKey) && rows.Any(r => r.Key == SiteKey)) Sites.Add(SiteKey);
+        IEnumerable<(string Key, int Near, double Flown)> order = flownDir is not null
+            ? rows.OrderBy(r => r.Flown)
+            : rows.OrderByDescending(r => r.Near).ThenBy(r => r.Key, StringComparer.Ordinal);
+        SiteNear.Clear();
+        foreach (var r in order) { Sites.Add(r.Key); SiteNear[r.Key] = r.Near; }
     }
 
     /// <summary>Moves a choice along its list and wraps. For the &lt; and &gt; beside the body and the launch site.</summary>
@@ -227,6 +238,29 @@ internal static class Sweep
 
     /// <summary>Craft handed to the game's removal queue and not gone yet (a frame or so). They are no longer listed.</summary>
     private static readonly HashSet<Vehicle> Going = new();
+    /// <summary>Forgets craft the game has taken since.</summary>
+    public static void Prune() => Going.RemoveWhere(v => v.IsDisposed);
+
+    /// <summary>Hands one craft to the game's removal queue, its crew's missions ended first. For REMOVE and for <see cref="Auto"/>.</summary>
+    public static bool Destroy(Vehicle v)
+    {
+        if (v.IsDisposed || Going.Contains(v) || ReferenceEquals(v, Program.ControlledVehicle)) return false;
+        try
+        {
+            // Not Universe.DestroyVehicle from here: this runs while the game draws, and the craft's physics may
+            // be stepping on another thread at that moment. With two craft touching it threw "the shapes
+            // registry cannot be mutated while the vehicle update is stepping" every time, removed nothing and
+            // broke that physics step (2026-12-06). The game's own queue is emptied at its safe point, the way
+            // its Abandon button does it. That queue's record either "recovers" (which also sweeps other debris
+            // near the craft, more than was chosen) or kills the crew, so the crew is sent home first, here,
+            // with the same call DestroyVehicle makes for a mission that ends. Then nobody is aboard to kill.
+            v.EndAllCrewMissions();
+            InputEvents.VehicleDestroyBuffer.Add(new InputEvents.VehicleDestroyData { Vehicle = v, Recovered = false });
+            Going.Add(v);
+            return true;
+        }
+        catch (Exception e) { Log.Error($"removing {v.Id}: {e.Message}"); return false; }
+    }
 
     /// <summary>Removes every match, as the list stands this instant (it is read again first). Returns how many went.</summary>
     public static int Remove(double clock)
@@ -237,30 +271,19 @@ internal static class Sweep
         foreach (Craft c in All)
         {
             if (!c.Match || c.V.IsDisposed || ReferenceEquals(c.V, Program.ControlledVehicle)) continue;
-            try
-            {
-                // Not Universe.DestroyVehicle from here: this runs while the game draws, and the craft's physics may
-                // be stepping on another thread at that moment. With two craft touching it threw "the shapes
-                // registry cannot be mutated while the vehicle update is stepping" every time, removed nothing and
-                // broke that physics step (2026-12-06). The game's own queue is emptied at its safe point, the way
-                // its Abandon button does it. That queue's record either "recovers" (which also sweeps other debris
-                // near the craft, more than was chosen) or kills the crew, so the crew is sent home first, here,
-                // with the same call DestroyVehicle makes for a mission that ends. Then nobody is aboard to kill.
-                c.V.EndAllCrewMissions();
-                InputEvents.VehicleDestroyBuffer.Add(new InputEvents.VehicleDestroyData { Vehicle = c.V, Recovered = false });
-                Going.Add(c.V);
-                gone.Add(c.Id);
-            }
-            catch (Exception e) { Log.Error($"removing {c.Id}: {e.Message}"); }
+            if (Destroy(c.V)) gone.Add(c.Id);
         }
         foreach (string id in gone) Lassoed.Remove(id);
         LastRemoval = gone.Count == 1 ? "removed 1 craft" : $"removed {gone.Count} craft";
         LastRemovalClock = clock;
         Log.Info($"{LastRemoval}: {string.Join(", ", gone)} (lacking {(NoCommand ? "command " : "")}{(NoEngine ? "engine " : "")}{(NoDocking ? "docking " : "")}{(AnyOf ? "any" : "all")}, " +
-                 $"{Where} {BodyId} {(Where == Area.Site ? $"{SiteKey} {Radii[RadiusIx]} m" : "")}, crewed {Crewed})");
+                 $"{Where} {(Where == Area.Body ? BodiesText : BodyId)} {(Where == Area.Site ? $"{SiteKey} {Radii[RadiusIx]} m" : "")}, crewed {Crewed})");
         Refresh();
         return gone.Count;
     }
+
+    /// <summary>BODY's choice in a few words: "all bodies", the one body, or how many.</summary>
+    public static string BodiesText => AllBodies ? "all bodies" : BodyIds.Count == 0 ? "no body" : BodyIds.Count == 1 ? BodyIds.First() : $"{BodyIds.Count} bodies";
 
     public static string RadiusText => Radii[RadiusIx] >= 1000 ? $"{Radii[RadiusIx] / 1000:0.#} km" : $"{Radii[RadiusIx]:0} m";
 
@@ -277,7 +300,7 @@ internal static class Sweep
         return new JsonObject
         {
             ["no_command"] = NoCommand, ["no_engine"] = NoEngine, ["no_docking"] = NoDocking, ["any"] = AnyOf, ["crewed"] = Crewed,
-            ["area"] = Where.ToString().ToLowerInvariant(), ["body"] = BodyId, ["site"] = SiteKey, ["radius_m"] = Radii[RadiusIx],
+            ["area"] = Where.ToString().ToLowerInvariant(), ["body"] = BodyId, ["bodies_chosen"] = new JsonArray(BodyIds.OrderBy(b => b, StringComparer.Ordinal).Select(b => (JsonNode)b).ToArray()), ["all_bodies"] = AllBodies, ["site"] = SiteKey, ["radius_m"] = Radii[RadiusIx],
             ["bodies"] = new JsonArray(Bodies.Select(b => (JsonNode)$"{b.Id}:{b.Count}").ToArray()),
             ["sites"] = new JsonArray(Sites.Select(s => (JsonNode)s).ToArray()),
             ["lassoed"] = new JsonArray(Lassoed.Select(s => (JsonNode)s).ToArray()),

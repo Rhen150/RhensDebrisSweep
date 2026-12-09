@@ -30,20 +30,24 @@ The picture above is from before the bar: it shows the row names LACKS, WHERE an
 removed on 2026-12-06 ("we can also remove 'lacks', 'where' and 'found' from debris"). The rows are in the same
 order, and the names are kept below as headings only.
 
-**LACKS**, the first rows, says what a craft must be missing to count. Three switches: COMMAND (no command module), ENGINE,
+**KEEP**, the first rows (LACKS until 2026-12-09, when the owner found the switches unclear and asked for the row to "just say KEEP"), says what a craft must be missing to count, read as what is kept: a lit COMMAND keeps every craft with a command module. Three switches: COMMAND (no command module), ENGINE,
 DOCKING (no docking port).
 
 | switched on | what it takes |
 |---|---|
 | nothing | anything at all |
 | COMMAND | craft with no command module |
-| two or three | craft missing ALL OF them, or ANY OF them: the switch at the right of the row |
+| two or three | KEEP ANY OF: removes craft missing all of them. KEEP ALL OF: removes craft missing any one. The switch at the right of the row |
 
 **WHERE**, the next rows, says where it must be.
 
-- BODY: everything round the chosen body. The arrows step through the bodies that have craft.
-- LAUNCH SITE: everything within a radius of a launch site, 100 m to 100 km. The arrows step through the
-  sites that have a craft within 100 km, the one nearest the craft you fly first.
+- BODY: everything round the chosen bodies. ALL BODIES, or any of the system's bodies in a grid that scrolls
+  (0.2.0; before, arrows stepped through the bodies that had craft). Each session starts with the flown craft's body.
+- LAUNCH SITE: everything within a radius of a launch site, 100 m to 100 km. The arrows pick the body and the
+  radius; below them every launch site of the body, from any mod, in a list that scrolls, nearest to the craft you
+  fly first, with how many craft are within the radius at the right (0.2.0; before, only sites with a craft within
+  100 km, or the twelve nearest).
+- Lists that scroll have a scroll bar at the right: the wheel, the arrows or the bar move them.
 - LASSO: click DRAW A LOOP, then press and pull a loop round the craft on screen, in flight or in the map. The
   craft inside it are kept as the choice until CLEAR or the next loop, and LACKS and CREWED TOO then pick among
   them. Small grey rings show what could be looped.
@@ -61,8 +65,31 @@ Three kinds of craft are never taken:
 - a craft with a kitten aboard, unless CREWED TOO is switched on. Those show an amber ring and a count, "2 with a
   crew kept". With CREWED TOO on, the crew's mission is ended as the game does when a craft is recovered; nobody dies.
 
-The filters are not saved between sessions: the tool starts each time from COMMAND, BODY. The panel's place and
+The filters are not saved between sessions: the tool starts each time from KEEP COMMAND, BODY. The panel's place and
 whether it is open are saved in `Documents\My Games\Kitten Space Agency\DebrisSweep\settings.txt`.
+
+
+## AUTO
+
+Owner, 2026-12-09: "can we make an auto mode for debris cleanup? basically a checkbox with a slider for how frequently
+to clean objects and on what bodies. i think it should be its own tab." The expanded panel has two tabs under its
+bar, MANUAL (everything above) and AUTO. The panel keeps one size whichever tab is shown.
+
+- **AUTO**, the checkbox: on, it sweeps by itself, panel open or not. At the right: NEXT and the time to the next
+  sweep, OFF, or NO BODY when no body is chosen.
+- **EVERY**: a slider over 10 s, 30 s, 1, 2, 5, 10, 15, 30 and 60 min, in real time (under time warp a game-time
+  interval would sweep many times a second).
+- **ALL BODIES**, a checkbox: every body, whatever is chosen below.
+- **Bodies**: every body in the system (54 in KSA 2026.11.16), in the system's own order, four to a row. Eight rows
+  show; the mouse wheel over the grid or the arrows at the right of ALL BODIES scroll the rest. Click one to choose it
+  (owner, 2026-12-09: "can you add all of the other bodies to the list? also an 'all bodies' option?").
+- **COMMAND, ENGINE, DOCKING**: KEEP, as on MANUAL (ANY OF / ALL OF with two or more). It starts at
+  COMMAND alone. With none switched on it takes nothing.
+- **LAST**: how many craft the last sweep took, and how long ago.
+
+It never takes the craft being flown, a kitten on a spacewalk, or a craft with a kitten aboard: there is no CREWED TOO
+on this tab. Unlike MANUAL's filters, the AUTO settings are saved in settings.txt (`auto`, `auto_every_s`,
+`auto_bodies`, `auto_all`, `auto_no_*`, `auto_any`). Collapsed on the AUTO tab, the panel is the checkbox and NEXT.
 
 ## The look, checked against SpatialHud's code (2026-12-06)
 
